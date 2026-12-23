@@ -1,0 +1,85 @@
+name: Deploy GroceryStore to Production
+
+on:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  deploy:
+    name: Deploy to DigitalOcean
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Deploy to Production Server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DO_HOST }}
+          username: ${{ secrets.DO_USER }}
+          key: ${{ secrets.DO_SSH_KEY }}
+          port: 22
+          script: |
+            set -e
+            echo "🚀 Starting GroceryStore deployment..."
+            
+            # Navigate to project directory
+            cd /opt/grocery-store
+            
+            # Pull latest code
+            echo "📥 Pulling latest code..."
+            git fetch origin main
+            git reset --hard origin/main
+            
+            # Fix structure if needed (handles nested GroceryStore folder)
+            if [ -d "GroceryStore" ] && [ ! -f "docker-compose.prod.yml" ]; then
+              echo "📁 Fixing repository structure..."
+              shopt -s dotglob
+              mv GroceryStore/* . 2>/dev/null || true
+              rm -rf GroceryStore
+            fi
+            
+            # Create environment files if they don't exist
+            if [ ! -f backend/.env.production ]; then
+              echo "🔧 Creating backend .env.production..."
+              cat > backend/.env.production << 'ENVEOF'
+            PORT=5000
+            DATABASE_URL="postgresql://grocery:admin123@db:5432/grocery_database"
+            JWT_SECRET="${{ secrets.JWT_SECRET }}"
+            JWT_EXPIRATION=30d
+            NODE_ENV=production
+            ENVEOF
+            fi
+            
+            if [ ! -f client/.env.production ]; then
+              echo "🔧 Creating client .env.production..."
+              cat > client/.env.production << 'ENVEOF'
+            VITE_API_URL=https://store.keshavdev.me:8443/api
+            ENVEOF
+            fi
+            
+            # Remove obsolete version line if present
+            sed -i '/^version:/d' docker-compose.prod.yml
+            
+            # Build and restart containers
+            echo "🐳 Building and restarting Docker containers..."
+            docker compose -f docker-compose.prod.yml down
+            docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
+            
+            # Wait for containers to be ready
+            echo "⏳ Waiting for containers to be ready..."
+            sleep 10
+            
+            # Run database migrations if needed
+            echo "🗄️ Running database migrations..."
+            docker exec grocery-store-api npx prisma migrate deploy || echo "⚠️ Migrations failed, but continuing..."
+            
+            # Clean up old images
+            echo "🧹 Cleaning up old Docker images..."
+            docker image prune -af --filter "until=168h"
+            
+            # Show running containers
+            echo "✅ Deployment complete! Running containers:"
+            docker compose -f docker-compose.prod.yml ps
+            
+            echo "🎉 GroceryStore deployed successfully to https://store.keshavdev.me:8443"

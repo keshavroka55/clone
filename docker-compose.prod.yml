@@ -1,0 +1,77 @@
+version: '3.9'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:16-alpine
+    container_name: grocery-store-db
+    restart: always
+    environment:
+      POSTGRES_DB: grocery_database
+      POSTGRES_USER: grocery
+      POSTGRES_PASSWORD: admin123
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grocery -d grocery_database"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - grocery-store-net
+
+  # Backend API
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: grocery-store-api
+    restart: always
+    env_file:
+      - backend/.env.production
+    environment:
+      - NODE_ENV=production
+      # "Today / this week / this month" in reports and filters follow this
+      # timezone instead of the container's UTC clock. Change if the store moves.
+      - TZ=Asia/Kathmandu
+      - STORE_TIMEZONE=Asia/Kathmandu
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5002:5000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:5000/api/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); })"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - grocery-store-net
+
+  # Nginx Reverse Proxy + Frontend
+  nginx:
+    build:
+      context: .
+      dockerfile: deploy/nginx/Dockerfile
+    container_name: grocery-store-nginx
+    restart: always
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8082:80"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    networks:
+      - grocery-store-net
+
+volumes:
+  pgdata:
+    driver: local
+
+networks:
+  grocery-store-net:
+    driver: bridge

@@ -1,0 +1,267 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────
+// ENUM
+// ─────────────────────────────────────────
+enum Role {
+  ADMIN
+}
+
+// ─────────────────────────────────────────
+// USER (admin only)
+// ─────────────────────────────────────────
+model User {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String   @unique
+  password  String?
+  googleId  String?  @unique
+  resetTokenHash String? @unique
+  resetTokenExpiry DateTime?
+  role      Role     @default(ADMIN)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  products      Product[]
+  categories    Category[]
+  billsCreated  Bill[]
+  storeProfile  StoreProfile?
+  customers     Customer[]
+  stockAdjustments StockAdjustment[]
+
+  @@map("users")
+}
+
+model StoreProfile {
+  id        Int      @id @default(autoincrement())
+  storeName String
+  address   String
+  phone     String
+  pan       String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId Int  @unique
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("store_profiles")
+}
+
+
+// ─────────────────────────────────────────
+// CATEGORY
+// ─────────────────────────────────────────
+model Category {
+  id          Int      @id @default(autoincrement())
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  createdById Int?
+  createdBy   User? @relation(fields: [createdById], references: [id])
+
+  products Product[]
+
+  @@map("categories")
+}
+
+// ─────────────────────────────────────────
+// PRODUCT
+// ─────────────────────────────────────────
+// e.g. Tomato belongs to Vegetables
+model Product {
+  id            Int      @id @default(autoincrement())
+  name          String // e.g. "Tomato"
+  description   String?
+  price         Decimal  @db.Decimal(10, 2)
+  stock         Int      @default(0)
+  lowStockAlert Int      @default(10) // warn admin when stock drops below this
+  unit          String   @default("kg") // kg, pcs, litre, dozen etc
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  categoryId  Int?
+  createdById Int
+
+  // Relations
+  category  Category? @relation(fields: [categoryId], references: [id])
+  createdBy User      @relation(fields: [createdById], references: [id])
+  BillItems BillItem[]
+  stockAdjustments StockAdjustment[]
+
+  @@map("products")
+}
+
+enum StockAdjustmentReason {
+  INITIAL
+  RESTOCK
+  SALE
+  SALE_REVERSAL
+  DAMAGE
+  CORRECTION
+  OTHER
+}
+
+model StockAdjustment {
+  id            Int                   @id @default(autoincrement())
+  change        Int
+  previousStock Int
+  newStock      Int
+  reason        StockAdjustmentReason
+  note          String?
+  createdAt     DateTime              @default(now())
+
+  productId   Int
+  createdById Int
+  product     Product @relation(fields: [productId], references: [id])
+  createdBy   User    @relation(fields: [createdById], references: [id])
+
+  @@index([productId, createdAt])
+  @@index([createdById, createdAt])
+  @@map("stock_adjustments")
+}
+
+
+
+// ─────────────────────────────────────────
+// BILL
+// ─────────────────────────────────────────
+model Bill {
+  id              Int         @id @default(autoincrement())
+  billNumber      String      @unique // e.g. "BILL-0001"
+  customerName    String
+  customerAddress String?
+  customerPAN     String? // क्रेताको पान नं
+  saleDate        DateTime
+  subtotal        Decimal     @db.Decimal(10, 2)
+  taxAmount       Decimal     @default(0) @db.Decimal(10, 2)
+  totalAmount     Decimal     @db.Decimal(10, 2)
+  paidAmount      Decimal     @default(0) @db.Decimal(10, 2)
+  amountInWords   String? // अक्षेरूपी रू.
+  note            String?
+  status          BillStatus  @default(DRAFT)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  khataEntry      KhataEntry?
+
+  createdById Int
+  createdBy   User       @relation(fields: [createdById], references: [id])
+  items       BillItem[]
+
+  @@index([saleDate])
+  @@index([billNumber])
+  @@map("bills")
+}
+
+// ─────────────────────────────────────────
+// BILL ITEM
+// ─────────────────────────────────────────
+model BillItem {
+  id          Int     @id @default(autoincrement())
+  serialNo    Int // 1, 2, 3...
+  description String // product name or custom text
+  quantity    Decimal @db.Decimal(10, 3)
+  unit        String  @default("kg")
+  rate        Decimal @db.Decimal(10, 2)
+  amount      Decimal @db.Decimal(10, 2) // quantity × rate
+
+  billId    Int
+  productId Int? // null if manually typed
+  bill      Bill     @relation(fields: [billId], references: [id], onDelete: Cascade)
+  product   Product? @relation(fields: [productId], references: [id])
+
+  @@map("bill_items")
+}
+
+enum BillStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
+
+// for making udar khata. 
+
+model Customer {
+  id        Int      @id @default(autoincrement())
+  name      String
+  phone     String   @unique
+  address   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  createdById Int?
+  createdBy   User? @relation(fields: [createdById], references: [id])
+
+  khata Khata?
+
+  @@index([phone])
+  @@map("customers")
+}
+
+// ─────────────────────────────────────────────────────────────
+// KHATA  (one per customer – master ledger)
+// ─────────────────────────────────────────────────────────────
+
+model Khata {
+  id         Int      @id @default(autoincrement())
+  customerId Int      @unique
+  customer   Customer @relation(fields: [customerId], references: [id])
+
+  totalCredit Decimal @default(0) @db.Decimal(10, 2)
+  totalPaid   Decimal @default(0) @db.Decimal(10, 2)
+  balance     Decimal @default(0) @db.Decimal(10, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  entries KhataEntry[]
+
+  @@index([customerId])
+  @@map("khatas")
+}
+
+// ─────────────────────────────────────────────────────────────
+// KHATA ENTRY  (every transaction – bill credit or payment)
+// ─────────────────────────────────────────────────────────────
+
+model KhataEntry {
+  id      Int   @id @default(autoincrement())
+  khataId Int
+  khata   Khata @relation(fields: [khataId], references: [id], onDelete: Cascade)
+
+  type KhataEntryType
+
+  amount Decimal @db.Decimal(10, 2)
+
+  // @unique = one bill can only generate one credit entry ever
+  billId Int?  @unique
+  bill   Bill? @relation(fields: [billId], references: [id])
+
+  note      String?
+  entryDate DateTime @default(now())
+  createdAt DateTime @default(now())
+
+  @@index([khataId])
+  @@index([billId])
+  @@map("khata_entries")
+}
+
+enum KhataEntryType {
+  CREDIT
+  DEBIT
+}
+
+
